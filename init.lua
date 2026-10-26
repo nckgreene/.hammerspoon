@@ -1,3 +1,17 @@
+local lockedWindow = nil
+local focusGeneration = 0
+
+hs.hotkey.bind({ "ctrl", "shift" }, "K", function()
+	focusGeneration = focusGeneration + 1
+	if lockedWindow then
+		lockedWindow = nil
+		hs.alert.show("Focus lock off")
+	else
+		lockedWindow = hs.window.focusedWindow()
+		hs.alert.show(lockedWindow and "Focus lock on" or "No window to lock")
+	end
+end)
+
 local function focusMonitor(index)
 	local screens = hs.screen.allScreens()
 	table.sort(screens, function(a, b)
@@ -6,7 +20,7 @@ local function focusMonitor(index)
 		if aFrame.x == bFrame.x then
 			return aFrame.y < bFrame.y
 		end
-		return aFrame.x < bFrame.y
+		return aFrame.x < bFrame.x
 	end)
 
 	local target = screens[index]
@@ -48,6 +62,13 @@ local function focusMonitor(index)
 		return
 	end
 
+	-- Authorize the new target before any activation events arrive.
+	if lockedWindow then
+		lockedWindow = targetWindow
+	end
+	focusGeneration = focusGeneration + 1
+	local generation = focusGeneration
+
 	local app = targetWindow:application()
 	if app then
 		app:setFrontmost()
@@ -57,8 +78,10 @@ local function focusMonitor(index)
 	targetWindow:focus()
 
 	hs.timer.doAfter(0.05, function()
-		targetWindow:raise()
-		targetWindow:focus()
+		if generation == focusGeneration and targetWindow:id() then
+			targetWindow:raise()
+			targetWindow:focus()
+		end
 	end)
 end
 
@@ -76,36 +99,34 @@ hs.hotkey.bind({ "ctrl", "shift" }, "L", function()
 	focusMonitor(3)
 end)
 
---[[
-Find application name and bundle ID by pasting below into console `open -a Hammerspoon`:
-
-watcher = hs.application.watcher.new(function(name, event, app)
-    if event == hs.application.watcher.activated then
-        print(name, app:bundleID())
-    end
-end)
-
-watcher:start()
---]]
-
-local blockedBundleIDs = {
-	["org.jamf.connect"] = true,
-}
-
-local previousApp = nil
-
-focusWatcher = hs.application.watcher.new(function(name, event, app)
-	if event ~= hs.application.watcher.activated or not app then
+local function guardFocus()
+	if not lockedWindow then
 		return
 	end
 
-	if blockedBundleIDs[app:bundleID()] then
-		if previousApp and previousApp:isRunning() then
-			previousApp:activate()
-		end
-	else
-		previousApp = app
+	local app = lockedWindow:application()
+	if not lockedWindow:id() or not app or not app:isRunning() then
+		lockedWindow = nil
+		hs.alert.show("Focus lock off: window closed")
+		return
+	end
+
+	if hs.window.focusedWindow() ~= lockedWindow or not app:isFrontmost() then
+		app:activate()
+		lockedWindow:focus()
+	end
+end
+
+-- Defer restoration until the activation callback has completed.
+focusRestoreTimer = hs.timer.delayed.new(0.01, guardFocus)
+
+focusWatcher = hs.application.watcher.new(function(name, event, app)
+	if event == hs.application.watcher.activated then
+		focusRestoreTimer:start()
 	end
 end)
 
 focusWatcher:start()
+
+-- Also catch focus changes within an app and retry unsuccessful restorations.
+focusGuardTimer = hs.timer.doEvery(0.1, guardFocus)
