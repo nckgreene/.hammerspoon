@@ -1,13 +1,16 @@
 local lockedWindow = nil
+local lockedApp = nil
 local focusGeneration = 0
 
 hs.hotkey.bind({ "ctrl", "shift" }, "K", function()
 	focusGeneration = focusGeneration + 1
-	if lockedWindow then
+	if lockedApp then
 		lockedWindow = nil
+		lockedApp = nil
 		hs.alert.show("Focus lock off")
 	else
 		lockedWindow = hs.window.focusedWindow()
+		lockedApp = lockedWindow and lockedWindow:application()
 		hs.alert.show(lockedWindow and "Focus lock on" or "No window to lock")
 	end
 end)
@@ -63,8 +66,9 @@ local function focusMonitor(index)
 	end
 
 	-- Authorize the new target before any activation events arrive.
-	if lockedWindow then
+	if lockedApp then
 		lockedWindow = targetWindow
+		lockedApp = targetWindow:application()
 	end
 	focusGeneration = focusGeneration + 1
 	local generation = focusGeneration
@@ -100,19 +104,25 @@ hs.hotkey.bind({ "ctrl", "shift" }, "L", function()
 end)
 
 local function guardFocus()
-	if not lockedWindow then
+	if not lockedApp then
 		return
 	end
 
-	local app = lockedWindow:application()
-	if not lockedWindow:id() or not app or not app:isRunning() then
+	if not lockedApp:isRunning() then
 		lockedWindow = nil
-		hs.alert.show("Focus lock off: window closed")
+		lockedApp = nil
+		hs.alert.show("Focus lock off: application quit")
 		return
 	end
 
-	if hs.window.focusedWindow() ~= lockedWindow or not app:isFrontmost() then
-		app:activate()
+	if not lockedWindow or not lockedWindow:id() then
+		lockedWindow = lockedApp:focusedWindow() or lockedApp:mainWindow()
+	end
+
+	if not lockedApp:isFrontmost() then
+		lockedApp:activate()
+	end
+	if lockedWindow and hs.window.focusedWindow() ~= lockedWindow then
 		lockedWindow:focus()
 	end
 end
@@ -129,4 +139,4 @@ end)
 focusWatcher:start()
 
 -- Also catch focus changes within an app and retry unsuccessful restorations.
-focusGuardTimer = hs.timer.doEvery(0.1, guardFocus)
+focusGuardTimer = hs.timer.doEvery(0.01, guardFocus)
